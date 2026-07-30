@@ -21,7 +21,6 @@ concurrency:
 
 env:
   PHP_VERSION: "8.4"
-  POSTGRES_IMAGE: "postgres:16-alpine"
   DOCKER_IMAGE: "monishs2722/kanboard-cicd"
 
 jobs:
@@ -32,7 +31,7 @@ jobs:
 
     services:
       postgres:
-        image: ${{ env.POSTGRES_IMAGE }}
+        image: postgres:16-alpine
 
         env:
           POSTGRES_USER: postgres
