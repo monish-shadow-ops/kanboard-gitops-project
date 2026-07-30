@@ -1,0 +1,249 @@
+name: Kanboard CI
+
+# Events that start this workflow.
+on:
+  # Run when code is pushed to main or any feature branch.
+  push:
+    branches:
+      - main
+      - "feature/**"
+
+  # Run when a pull request targets main.
+  pull_request:
+    branches:
+      - main
+
+  # Allow the workflow to be started manually from GitHub.
+  workflow_dispatch:
+
+# The workflow only needs permission to read repository contents.
+permissions:
+  contents: read
+
+# Cancel an older workflow run when a newer commit is pushed
+# to the same branch.
+concurrency:
+  group: kanboard-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Variables available to every job.
+env:
+  PHP_VERSION: "8.4"
+  DOCKER_IMAGE: "monishs2722/kanboard-cicd"
+
+jobs:
+  # ---------------------------------------------------------
+  # JOB 1: Run lightweight Kanboard tests using PostgreSQL
+  # ---------------------------------------------------------
+  test:
+    name: Lightweight PHPUnit with PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    # GitHub Actions starts this PostgreSQL container
+    # before running the PHPUnit steps.
+    services:
+      postgres:
+        image: postgres:16-alpine
+
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kanboard_unit_test
+
+        # Expose PostgreSQL container port 5432
+        # on runner port 5432.
+        ports:
+          - 5432:5432
+
+        # Wait until PostgreSQL accepts connections.
+        options: >-
+          --health-cmd="pg_isready -U postgres -d kanboard_unit_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      # Download the Git repository onto the GitHub runner.
+      - name: Check out source code
+        uses: actions/checkout@v6
+
+      # Install PHP, Composer and required PHP extensions.
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: mbstring, pdo_pgsql, pgsql, gd, xml, curl, zip, json, ldap
+          tools: composer:v2
+          coverage: none
+
+      # Validate composer.json and composer.lock.
+      - name: Validate Composer files
+        run: composer validate
+
+      # Install the PHP dependencies recorded in composer.lock.
+      - name: Install Composer dependencies
+        run: |
+          composer install \
+            --prefer-dist \
+            --no-progress \
+            --no-interaction
+
+      # Run only eight representative unit-test files.
+      - name: Run lightweight PostgreSQL unit tests
+        env:
+          DB_HOSTNAME: 127.0.0.1
+          DB_PORT: 5432
+          DB_USERNAME: postgres
+          DB_PASSWORD: postgres
+          DB_NAME: kanboard_unit_test
+
+        run: |
+          set -e
+
+          find \
+            tests/units/Model \
+            tests/units/Core \
+            tests/units/Validator \
+            -type f \
+            -name "*Test.php" \
+            | sort \
+            | head -n 8 \
+            > selected-tests.txt
+
+          echo "Selected test files:"
+          cat selected-tests.txt
+
+          # Fail if no test files were selected.
+          test -s selected-tests.txt
+
+          php vendor/bin/phpunit \
+            -c tests/units.postgres.xml \
+            $(cat selected-tests.txt)
+
+  # ---------------------------------------------------------
+  # JOB 2: Scan repository dependencies and configuration
+  # ---------------------------------------------------------
+  filesystem_scan:
+    name: Trivy repository scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v6
+
+      # This is the blocking security scan.
+      # HIGH or CRITICAL vulnerabilities or secrets fail CI.
+      - name: Scan vulnerabilities and secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+
+      # Report Dockerfile configuration findings without
+      # failing the workflow for now.
+      - name: Report Dockerfile misconfigurations
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          scanners: misconfig
+          skip-dirs: .devcontainer
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: "0"
+
+  # ---------------------------------------------------------
+  # JOB 3: Build and optionally publish the Docker image
+  # ---------------------------------------------------------
+  build_publish:
+    name: Build and publish Kanboard image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    # This job starts only after both previous jobs succeed.
+    needs:
+      - test
+      - filesystem_scan
+
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v6
+
+      # Generate an immutable image tag from the Git commit SHA.
+      - name: Generate immutable image tag
+        id: image
+        shell: bash
+        run: |
+          SHORT_SHA="${GITHUB_SHA::12}"
+          IMAGE_TAG="sha-${SHORT_SHA}"
+
+          echo "tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Generated image tag: ${IMAGE_TAG}"
+
+      # Install Docker Buildx for BuildKit-based image builds.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Login only for a direct push to main.
+      # Feature branches and pull requests do not receive
+      # Docker Hub credentials.
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Always validate that the image builds.
+      # Push it only when the workflow runs from main.
+      - name: Build Kanboard image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+          build-args: |
+            VERSION=${{ steps.image.outputs.tag }}
+
+          tags: |
+            ${{ env.DOCKER_IMAGE }}:${{ steps.image.outputs.tag }}
+            ${{ env.DOCKER_IMAGE }}:latest
+
+          labels: |
+            org.opencontainers.image.title=Kanboard GitOps Project
+            org.opencontainers.image.description=Kanboard image built using GitHub Actions
+            org.opencontainers.image.version=${{ steps.image.outputs.tag }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+          # Reuse Docker build layers between workflow runs.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Add useful information to the GitHub Actions summary page.
+      - name: Write workflow summary
+        shell: bash
+        run: |
+          {
+            echo "## Kanboard container build"
+            echo
+            echo "Commit: \`${GITHUB_SHA}\`"
+            echo
+            echo "Image: \`${DOCKER_IMAGE}:${{ steps.image.outputs.tag }}\`"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            echo "Image published to Docker Hub." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Image built for validation but not published." >> "$GITHUB_STEP_SUMMARY"
+          fi
