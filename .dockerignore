@@ -24,3 +24,8 @@ Vagrantfile
 web.config
 assets/css/src
 assets/vendor
+# Local configuration and secrets
+.env
+.env.*
+compose*.yaml
+compose*.yml
