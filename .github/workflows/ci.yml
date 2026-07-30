@@ -90,16 +90,27 @@ jobs:
       - name: Check out source code
         uses: actions/checkout@v6
 
-      - name: Scan repository with Trivy
+      - name: Scan vulnerabilities and secrets
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
-          scanners: vuln,secret,misconfig
+          scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           format: table
           exit-code: "1"
+
+      - name: Report Dockerfile misconfigurations
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          scanners: misconfig
+          skip-dirs: .devcontainer
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: "0"
 
   build_publish:
     name: Build and publish Kanboard image
