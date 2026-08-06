@@ -66,7 +66,7 @@ jobs:
     steps:
       # Download the Git repository onto the GitHub runner.
       - name: Check out source code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Install PHP, Composer and required PHP extensions.
       - name: Set up PHP
@@ -131,7 +131,7 @@ jobs:
 
     steps:
       - name: Check out source code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # This is the blocking security scan.
       # HIGH or CRITICAL vulnerabilities or secrets fail CI.
@@ -174,7 +174,7 @@ jobs:
 
     steps:
       - name: Check out source code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Generate an immutable image tag from the Git commit SHA.
       - name: Generate immutable image tag
